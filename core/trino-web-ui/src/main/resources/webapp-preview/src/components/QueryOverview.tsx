@@ -17,16 +17,24 @@ import { QueryProgressBar } from './QueryProgressBar'
 import {
     Alert,
     Box,
+    Card,
+    CardContent,
+    Chip,
     CircularProgress,
     Divider,
     Grid,
+    IconButton,
+    Stack,
     Table,
     TableBody,
     TableCell,
     TableContainer,
     TableRow,
+    Tooltip,
     Typography,
 } from '@mui/material'
+import ContentCopyIcon from '@mui/icons-material/ContentCopy'
+import ErrorIcon from '@mui/icons-material/Error'
 import { SparkLineChart } from '@mui/x-charts/SparkLineChart'
 import { Texts } from '../constant.ts'
 import { StackInfo, queryStatusApi, QueryStatusInfo, QueryStage, QueryStages, Session } from '../api/webapp/api.ts'
@@ -35,14 +43,153 @@ import {
     addToHistory,
     formatCount,
     formatDataSize,
+    formatDataSizeBytes,
     formatShortDateTime,
     getStageNumber,
+    getHumanReadableState,
     parseAndFormatDataSize,
     parseDataSize,
     parseDuration,
 } from '../utils/utils.ts'
 import { QueryStageCard } from './QueryStageCard'
 import { CodeBlock } from './CodeBlock.tsx'
+
+const copyToClipboard = async (text: string): Promise<boolean> => {
+    try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text)
+            return true
+        }
+    } catch {
+        // Fall through to fallback method
+    }
+
+    try {
+        const textarea = document.createElement('textarea')
+        textarea.value = text
+        textarea.style.position = 'fixed'
+        textarea.style.left = '-9999px'
+        textarea.style.top = '-9999px'
+        textarea.setAttribute('readonly', '')
+        document.body.appendChild(textarea)
+        textarea.select()
+        textarea.setSelectionRange(0, text.length)
+        const success = document.execCommand('copy')
+        document.body.removeChild(textarea)
+        return success
+    } catch {
+        return false
+    }
+}
+
+const safeGetErrorType = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.errorType) {
+        return 'ERROR'
+    }
+    return queryStatusInfo.errorType.replace(/_/g, ' ')
+}
+
+const safeGetErrorCodeName = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.errorCode?.name) {
+        return ''
+    }
+    return queryStatusInfo.errorCode.name
+}
+
+const safeGetErrorCodeCode = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.errorCode?.code) {
+        return 'N/A'
+    }
+    return queryStatusInfo.errorCode.code
+}
+
+const safeGetQueuedTime = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.queryStats?.queuedTime) {
+        return '0ms'
+    }
+    return queryStatusInfo.queryStats.queuedTime
+}
+
+const safeGetElapsedTime = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.queryStats?.elapsedTime) {
+        return '0ms'
+    }
+    return queryStatusInfo.queryStats.elapsedTime
+}
+
+const safeGetExecutionTime = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.queryStats?.executionTime) {
+        return '0ms'
+    }
+    return queryStatusInfo.queryStats.executionTime
+}
+
+const safeGetTotalCpuTime = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.queryStats?.totalCpuTime) {
+        return '0ms'
+    }
+    return queryStatusInfo.queryStats.totalCpuTime
+}
+
+const safeGetSessionUser = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.session?.user) {
+        return 'N/A'
+    }
+    return queryStatusInfo.session.user
+}
+
+const safeGetSessionSource = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.session?.source) {
+        return 'N/A'
+    }
+    return queryStatusInfo.session.source
+}
+
+const safeGetResourceGroupId = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.resourceGroupId || !Array.isArray(queryStatusInfo.resourceGroupId)) {
+        return 'N/A'
+    }
+    return queryStatusInfo.resourceGroupId.join('.')
+}
+
+const safeIsFailedState = (queryStatusInfo: QueryStatusInfo | null | undefined): boolean => {
+    return queryStatusInfo?.state === 'FAILED'
+}
+
+const safeFormatStackTrace = (failureInfo: StackInfo | null | undefined): string => {
+    if (!failureInfo) {
+        return ''
+    }
+    try {
+        return formatStackTrace(failureInfo)
+    } catch {
+        return 'Failed to format stack trace'
+    }
+}
+
+const buildErrorSummaryText = (queryStatusInfo: QueryStatusInfo): string => {
+    const lines: string[] = []
+    lines.push(`Query ${queryStatusInfo.queryId} FAILED`)
+    lines.push(`Error Type: ${safeGetErrorType(queryStatusInfo)}`)
+    lines.push(`Error Code: ${safeGetErrorCodeName(queryStatusInfo) || 'N/A'} (${safeGetErrorCodeCode(queryStatusInfo)})`)
+    lines.push(`State: ${getHumanReadableState(queryStatusInfo)}`)
+    lines.push(`Elapsed Time: ${safeGetElapsedTime(queryStatusInfo)}`)
+    lines.push(`Queued Time: ${safeGetQueuedTime(queryStatusInfo)}`)
+    lines.push(`Execution Time: ${safeGetExecutionTime(queryStatusInfo)}`)
+    lines.push(`User: ${safeGetSessionUser(queryStatusInfo)}`)
+    lines.push(`Source: ${safeGetSessionSource(queryStatusInfo)}`)
+    lines.push(`Resource Group: ${safeGetResourceGroupId(queryStatusInfo)}`)
+
+    return lines.join('\n')
+}
+
+const buildFullErrorInfoText = (queryStatusInfo: QueryStatusInfo, stackTrace: string): string => {
+    const errorSummary = buildErrorSummaryText(queryStatusInfo)
+    if (stackTrace && stackTrace.trim().length > 0) {
+        return `${errorSummary}\n\n=== Stack Trace ===\n${stackTrace}`
+    }
+    return errorSummary
+}
 
 interface IQueryStatus {
     info: QueryStatusInfo | null
@@ -363,10 +510,20 @@ export const QueryOverview = () => {
         const queryStatusInfo = queryStatus.info
 
         if (queryStatusInfo?.failureInfo) {
+            const stackTrace = safeFormatStackTrace(queryStatusInfo.failureInfo)
+            const fullErrorInfo = buildFullErrorInfoText(queryStatusInfo, stackTrace)
+
             return (
                 <Grid size={{ xs: 12 }}>
                     <Box sx={{ pt: 2 }}>
-                        <Typography variant="h6">Error information</Typography>
+                        <Box display="flex" alignItems="center" justifyContent="space-between">
+                            <Typography variant="h6">Error information</Typography>
+                            <Tooltip title="Copy full error information">
+                                <IconButton size="small" onClick={() => copyToClipboard(fullErrorInfo)} color="error">
+                                    <ContentCopyIcon fontSize="small" />
+                                </IconButton>
+                            </Tooltip>
+                        </Box>
                         <Divider />
                     </Box>
 
@@ -375,25 +532,44 @@ export const QueryOverview = () => {
                             <TableBody>
                                 <TableRow>
                                     <TableCell sx={{ fontWeight: 'bold' }}>Error type</TableCell>
-                                    <TableCell>{queryStatusInfo.errorType}</TableCell>
+                                    <TableCell>
+                                        <Chip
+                                            label={safeGetErrorType(queryStatusInfo)}
+                                            color="error"
+                                            variant="outlined"
+                                            size="small"
+                                        />
+                                    </TableCell>
                                 </TableRow>
                                 <TableRow>
                                     <TableCell sx={{ fontWeight: 'bold' }}>Error code</TableCell>
                                     <TableCell>
-                                        {queryStatusInfo.errorCode.name + ' (' + queryStatusInfo.errorCode.code + ')'}
+                                        <Chip
+                                            label={`${safeGetErrorCodeName(queryStatusInfo) || 'N/A'} (${safeGetErrorCodeCode(queryStatusInfo)})`}
+                                            color="error"
+                                            size="small"
+                                        />
                                     </TableCell>
                                 </TableRow>
                                 <TableRow>
-                                    <TableCell sx={{ fontWeight: 'bold', whiteSpace: 'nowrap' }}>Stack trace</TableCell>
+                                    <TableCell
+                                        sx={{ fontWeight: 'bold', whiteSpace: 'nowrap', verticalAlign: 'top' }}
+                                    >
+                                        <Box display="flex" alignItems="center" gap={1}>
+                                            Stack trace
+                                            <Tooltip title="Copy stack trace">
+                                                <IconButton size="small" onClick={() => copyToClipboard(stackTrace)}>
+                                                    <ContentCopyIcon fontSize="inherit" />
+                                                </IconButton>
+                                            </Tooltip>
+                                        </Box>
+                                    </TableCell>
                                     <TableCell
                                         sx={{
                                             fontSize: '0.6rem',
                                         }}
                                     >
-                                        <CodeBlock
-                                            language="java"
-                                            code={formatStackTrace(queryStatusInfo.failureInfo)}
-                                        />
+                                        <CodeBlock language="java" code={stackTrace} />
                                     </TableCell>
                                 </TableRow>
                             </TableBody>
@@ -458,6 +634,211 @@ export const QueryOverview = () => {
         )
     }
 
+    const renderErrorSummaryCard = () => {
+        const queryStatusInfo = queryStatus.info
+        if (!queryStatusInfo || !safeIsFailedState(queryStatusInfo)) {
+            return null
+        }
+
+        const errorSummary = buildErrorSummaryText(queryStatusInfo)
+
+        return (
+            <Grid size={{ xs: 12 }} sx={{ pt: 2 }}>
+                <Card variant="outlined" sx={{ borderColor: 'error.main', borderWidth: 2 }}>
+                    <CardContent>
+                        <Box display="flex" alignItems="center" justifyContent="space-between" mb={1}>
+                            <Stack direction="row" alignItems="center" spacing={1}>
+                                <ErrorIcon color="error" fontSize="large" />
+                                <Typography variant="h6" color="error">
+                                    Query Failed
+                                </Typography>
+                            </Stack>
+                            <Tooltip title="Copy error summary">
+                                <IconButton size="small" onClick={() => copyToClipboard(errorSummary)} color="error">
+                                    <ContentCopyIcon />
+                                </IconButton>
+                            </Tooltip>
+                        </Box>
+                        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                            <Chip label={safeGetErrorType(queryStatusInfo)} color="error" variant="outlined" />
+                            {safeGetErrorCodeName(queryStatusInfo) && (
+                                <Chip label={safeGetErrorCodeName(queryStatusInfo)} color="error" />
+                            )}
+                        </Stack>
+                    </CardContent>
+                </Card>
+            </Grid>
+        )
+    }
+
+    const renderExecutionSummaryCard = () => {
+        const queryStatusInfo = queryStatus.info
+        if (!queryStatusInfo) {
+            return null
+        }
+
+        const stats = queryStatusInfo.queryStats
+        const stages = queryStatus.lastQueryStages?.stages || []
+
+        return (
+            <Grid size={{ xs: 12 }} sx={{ pt: 2 }}>
+                <Card variant="outlined">
+                    <CardContent>
+                        <Typography variant="h6" gutterBottom>
+                            Execution Summary
+                        </Typography>
+                        <Grid container spacing={3}>
+                            <Grid size={{ xs: 6, sm: 3 }}>
+                                <Tooltip title="Total time including queued and execution">
+                                    <Box>
+                                        <Typography variant="caption" color="textSecondary">
+                                            Total Time
+                                        </Typography>
+                                        <Typography variant="h6" fontWeight="bold">
+                                            {safeGetElapsedTime(queryStatusInfo)}
+                                        </Typography>
+                                    </Box>
+                                </Tooltip>
+                            </Grid>
+                            <Grid size={{ xs: 6, sm: 3 }}>
+                                <Tooltip title="Time spent waiting in queue">
+                                    <Box>
+                                        <Typography variant="caption" color="textSecondary">
+                                            Queued Time
+                                        </Typography>
+                                        <Typography variant="h6" fontWeight="bold" color="warning.main">
+                                            {safeGetQueuedTime(queryStatusInfo)}
+                                        </Typography>
+                                    </Box>
+                                </Tooltip>
+                            </Grid>
+                            <Grid size={{ xs: 6, sm: 3 }}>
+                                <Tooltip title="Actual execution time">
+                                    <Box>
+                                        <Typography variant="caption" color="textSecondary">
+                                            Execution Time
+                                        </Typography>
+                                        <Typography variant="h6" fontWeight="bold">
+                                            {safeGetExecutionTime(queryStatusInfo)}
+                                        </Typography>
+                                    </Box>
+                                </Tooltip>
+                            </Grid>
+                            <Grid size={{ xs: 6, sm: 3 }}>
+                                <Tooltip title="Total CPU time across all tasks">
+                                    <Box>
+                                        <Typography variant="caption" color="textSecondary">
+                                            CPU Time
+                                        </Typography>
+                                        <Typography variant="h6" fontWeight="bold">
+                                            {safeGetTotalCpuTime(queryStatusInfo)}
+                                        </Typography>
+                                    </Box>
+                                </Tooltip>
+                            </Grid>
+                        </Grid>
+                        <Divider sx={{ my: 2 }} />
+                        <Grid container spacing={3}>
+                            <Grid size={{ xs: 6, sm: 3 }}>
+                                <Tooltip title="Total input rows processed">
+                                    <Box>
+                                        <Typography variant="caption" color="textSecondary">
+                                            Input Rows
+                                        </Typography>
+                                        <Typography variant="h6" fontWeight="bold">
+                                            {formatCount(stats.processedInputPositions)}
+                                        </Typography>
+                                    </Box>
+                                </Tooltip>
+                            </Grid>
+                            <Grid size={{ xs: 6, sm: 3 }}>
+                                <Tooltip title="Total input data size">
+                                    <Box>
+                                        <Typography variant="caption" color="textSecondary">
+                                            Input Data
+                                        </Typography>
+                                        <Typography variant="h6" fontWeight="bold">
+                                            {parseAndFormatDataSize(stats.processedInputDataSize)}
+                                        </Typography>
+                                    </Box>
+                                </Tooltip>
+                            </Grid>
+                            <Grid size={{ xs: 6, sm: 3 }}>
+                                <Tooltip title="Total output rows">
+                                    <Box>
+                                        <Typography variant="caption" color="textSecondary">
+                                            Output Rows
+                                        </Typography>
+                                        <Typography variant="h6" fontWeight="bold">
+                                            {formatCount(stats.outputPositions)}
+                                        </Typography>
+                                    </Box>
+                                </Tooltip>
+                            </Grid>
+                            <Grid size={{ xs: 6, sm: 3 }}>
+                                <Tooltip title="Total output data size">
+                                    <Box>
+                                        <Typography variant="caption" color="textSecondary">
+                                            Output Data
+                                        </Typography>
+                                        <Typography variant="h6" fontWeight="bold">
+                                            {parseAndFormatDataSize(stats.outputDataSize)}
+                                        </Typography>
+                                    </Box>
+                                </Tooltip>
+                            </Grid>
+                        </Grid>
+                        {stages.length > 0 && (
+                            <>
+                                <Divider sx={{ my: 2 }} />
+                                <Grid container spacing={3}>
+                                    <Grid size={{ xs: 6, sm: 3 }}>
+                                        <Tooltip title="Number of stages">
+                                            <Box>
+                                                <Typography variant="caption" color="textSecondary">
+                                                    Stages
+                                                </Typography>
+                                                <Typography variant="h6" fontWeight="bold">
+                                                    {stages.length}
+                                                </Typography>
+                                            </Box>
+                                        </Tooltip>
+                                    </Grid>
+                                    <Grid size={{ xs: 6, sm: 3 }}>
+                                        <Tooltip title="Peak total memory used">
+                                            <Box>
+                                                <Typography variant="caption" color="textSecondary">
+                                                    Peak Memory
+                                                </Typography>
+                                                <Typography variant="h6" fontWeight="bold">
+                                                    {parseAndFormatDataSize(stats.peakTotalMemoryReservation)}
+                                                </Typography>
+                                            </Box>
+                                        </Tooltip>
+                                    </Grid>
+                                    {stats.spilledDataSize && (
+                                        <Grid size={{ xs: 6, sm: 3 }}>
+                                            <Tooltip title="Data spilled to disk">
+                                                <Box>
+                                                    <Typography variant="caption" color="textSecondary">
+                                                        Spilled Data
+                                                    </Typography>
+                                                    <Typography variant="h6" fontWeight="bold" color="warning.main">
+                                                        {parseAndFormatDataSize(stats.spilledDataSize)}
+                                                    </Typography>
+                                                </Box>
+                                            </Tooltip>
+                                        </Grid>
+                                    )}
+                                </Grid>
+                            </>
+                        )}
+                    </CardContent>
+                </Card>
+            </Grid>
+        )
+    }
+
     const taskRetriesEnabled = queryStatus.info?.retryPolicy == 'TASK'
     return (
         <>
@@ -471,6 +852,9 @@ export const QueryOverview = () => {
                             <QueryProgressBar queryInfoBase={queryStatus.info} />
                         </Box>
                     </Grid>
+
+                    {renderErrorSummaryCard()}
+                    {renderExecutionSummaryCard()}
 
                     <Grid container spacing={3}>
                         <Grid size={{ xs: 12, md: 6 }}>
