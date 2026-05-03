@@ -60,20 +60,135 @@ const getErrorSummary = (queryInfo: QueryInfo): string => {
     if (queryInfo.errorCode?.name) {
         errorParts.push(queryInfo.errorCode.name)
     }
-    return errorParts.join(' - ')
+    return errorParts.length > 0 ? errorParts.join(' - ') : 'QUERY FAILED'
 }
 
-const copyToClipboard = async (text: string) => {
+const safeGetErrorType = (queryInfo: QueryInfo | null | undefined): string => {
+    if (!queryInfo?.errorType) {
+        return 'ERROR'
+    }
+    return queryInfo.errorType.replace(/_/g, ' ')
+}
+
+const safeGetErrorCodeName = (queryInfo: QueryInfo | null | undefined): string => {
+    if (!queryInfo?.errorCode?.name) {
+        return ''
+    }
+    return queryInfo.errorCode.name
+}
+
+const safeGetErrorCodeCode = (queryInfo: QueryInfo | null | undefined): string => {
+    if (!queryInfo?.errorCode?.code) {
+        return 'N/A'
+    }
+    return queryInfo.errorCode.code
+}
+
+const safeGetQueuedTime = (queryInfo: QueryInfo | null | undefined): string => {
+    if (!queryInfo?.queryStats?.queuedTime) {
+        return '0ms'
+    }
+    return queryInfo.queryStats.queuedTime
+}
+
+const safeGetElapsedTime = (queryInfo: QueryInfo | null | undefined): string => {
+    if (!queryInfo?.queryStats?.elapsedTime) {
+        return '0ms'
+    }
+    return queryInfo.queryStats.elapsedTime
+}
+
+const safeGetExecutionTime = (queryInfo: QueryInfo | null | undefined): string => {
+    if (!queryInfo?.queryStats?.executionTime) {
+        return '0ms'
+    }
+    return queryInfo.queryStats.executionTime
+}
+
+const safeGetTotalCpuTime = (queryInfo: QueryInfo | null | undefined): string => {
+    if (!queryInfo?.queryStats?.totalCpuTime) {
+        return '0ms'
+    }
+    return queryInfo.queryStats.totalCpuTime
+}
+
+const safeGetSessionUser = (queryInfo: QueryInfo | null | undefined): string => {
+    if (!queryInfo?.sessionUser) {
+        return 'N/A'
+    }
+    return queryInfo.sessionUser
+}
+
+const safeGetSessionSource = (queryInfo: QueryInfo | null | undefined): string => {
+    if (!queryInfo?.sessionSource) {
+        return 'N/A'
+    }
+    return queryInfo.sessionSource
+}
+
+const safeIsQueuedState = (queryInfo: QueryInfo | null | undefined): boolean => {
+    return queryInfo?.state === 'QUEUED'
+}
+
+const safeIsRunningAndFullyBlocked = (queryInfo: QueryInfo | null | undefined): boolean => {
+    return queryInfo?.state === 'RUNNING' && queryInfo?.queryStats?.fullyBlocked === true
+}
+
+const safeGetBlockedReasons = (queryInfo: QueryInfo | null | undefined): string[] => {
+    if (!queryInfo?.queryStats?.blockedReasons || !Array.isArray(queryInfo.queryStats.blockedReasons)) {
+        return []
+    }
+    return queryInfo.queryStats.blockedReasons
+}
+
+const copyToClipboard = async (text: string): Promise<boolean> => {
     try {
-        await navigator.clipboard.writeText(text)
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text)
+            return true
+        }
     } catch {
+        // Fall through to fallback method
+    }
+
+    try {
         const textarea = document.createElement('textarea')
         textarea.value = text
+        textarea.style.position = 'fixed'
+        textarea.style.left = '-9999px'
+        textarea.style.top = '-9999px'
+        textarea.setAttribute('readonly', '')
         document.body.appendChild(textarea)
         textarea.select()
-        document.execCommand('copy')
+        textarea.setSelectionRange(0, text.length)
+        const success = document.execCommand('copy')
         document.body.removeChild(textarea)
+        return success
+    } catch {
+        return false
     }
+}
+
+const buildErrorSummaryText = (queryInfo: QueryInfo): string => {
+    const lines: string[] = []
+    lines.push(`Query ${queryInfo.queryId} FAILED`)
+    lines.push(`Error Type: ${safeGetErrorType(queryInfo)}`)
+    lines.push(`Error Code: ${safeGetErrorCodeName(queryInfo) || 'N/A'} (${safeGetErrorCodeCode(queryInfo)})`)
+    lines.push(`State: ${getHumanReadableState(queryInfo)}`)
+    lines.push(`Elapsed Time: ${safeGetElapsedTime(queryInfo)}`)
+    lines.push(`Queued Time: ${safeGetQueuedTime(queryInfo)}`)
+    lines.push(`Execution Time: ${safeGetExecutionTime(queryInfo)}`)
+    lines.push(`User: ${safeGetSessionUser(queryInfo)}`)
+    lines.push(`Source: ${safeGetSessionSource(queryInfo)}`)
+
+    if (queryInfo.queryStats?.fullyBlocked) {
+        const blockedReasons = safeGetBlockedReasons(queryInfo)
+        if (blockedReasons.length > 0) {
+            lines.push(`Blocked Reasons: ${blockedReasons.join(', ')}`)
+        }
+    }
+
+    return lines.join('\n')
 }
 
 const StyledLink = styled(RouterLink)(({ theme }) => ({
@@ -259,10 +374,10 @@ export const QueryListItem = (props: IQueryListItemProps) => {
                     <Grid size={{ xs: 3 }}>
                         {renderTextWithIcon(
                             <HourglassEmptyIcon />,
-                            queryInfo.queryStats.queuedTime || '0ms',
+                            safeGetQueuedTime(queryInfo),
                             'Time spent queued before execution',
                             1,
-                            queryInfo.state === 'QUEUED' ? 'warning' : 'inherit'
+                            safeIsQueuedState(queryInfo) ? 'warning' : 'inherit'
                         )}
                     </Grid>
                     <Grid size={{ xs: 3 }}>
@@ -325,36 +440,31 @@ export const QueryListItem = (props: IQueryListItemProps) => {
                             severity="error"
                             icon={<ErrorIcon />}
                             action={
-                                <IconButton
-                                    aria-label="copy error"
-                                    color="inherit"
-                                    size="small"
-                                    onClick={() => {
-                                        const errorSummary = `Query ${queryInfo.queryId} FAILED
-Error Type: ${queryInfo.errorType || 'N/A'}
-Error Code: ${queryInfo.errorCode?.name || 'N/A'} (${queryInfo.errorCode?.code || 'N/A'})
-State: ${getHumanReadableState(queryInfo)}
-Elapsed Time: ${queryInfo.queryStats.elapsedTime}
-User: ${queryInfo.sessionUser}
-Source: ${queryInfo.sessionSource || 'N/A'}`
-                                        copyToClipboard(errorSummary)
-                                    }}
-                                >
-                                    <ContentCopyIcon fontSize="small" />
-                                </IconButton>
+                                <Tooltip title="Copy error summary">
+                                    <IconButton
+                                        aria-label="copy error"
+                                        color="inherit"
+                                        size="small"
+                                        onClick={() => {
+                                            copyToClipboard(buildErrorSummaryText(queryInfo))
+                                        }}
+                                    >
+                                        <ContentCopyIcon fontSize="small" />
+                                    </IconButton>
+                                </Tooltip>
                             }
                             sx={{ mb: 1 }}
                         >
                             <Box display="flex" alignItems="center" flexWrap="wrap" gap={1}>
                                 <Chip
-                                    label={queryInfo.errorType?.replace(/_/g, ' ') || 'ERROR'}
+                                    label={safeGetErrorType(queryInfo)}
                                     size="small"
                                     color="error"
                                     variant="outlined"
                                 />
-                                {queryInfo.errorCode?.name && (
+                                {safeGetErrorCodeName(queryInfo) && (
                                     <Chip
-                                        label={queryInfo.errorCode.name}
+                                        label={safeGetErrorCodeName(queryInfo)}
                                         size="small"
                                         color="error"
                                         variant="filled"
@@ -363,13 +473,17 @@ Source: ${queryInfo.sessionSource || 'N/A'}`
                             </Box>
                         </Alert>
                     )}
-                    {queryInfo.state === 'RUNNING' && queryInfo.queryStats.fullyBlocked && (
+                    {safeIsRunningAndFullyBlocked(queryInfo) && (
                         <Alert severity="warning" sx={{ mb: 1 }}>
                             <Typography variant="body2">
                                 <strong>BLOCKED</strong>
-                                {queryInfo.queryStats.blockedReasons?.length > 0 && (
-                                    <span>: {queryInfo.queryStats.blockedReasons.join(', ')}</span>
-                                )}
+                                {(() => {
+                                    const blockedReasons = safeGetBlockedReasons(queryInfo)
+                                    if (blockedReasons.length > 0) {
+                                        return <span>: {blockedReasons.join(', ')}</span>
+                                    }
+                                    return null
+                                })()}
                             </Typography>
                         </Alert>
                     )}

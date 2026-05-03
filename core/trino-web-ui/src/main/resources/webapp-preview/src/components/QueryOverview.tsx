@@ -54,17 +54,141 @@ import {
 import { QueryStageCard } from './QueryStageCard'
 import { CodeBlock } from './CodeBlock.tsx'
 
-const copyToClipboard = async (text: string) => {
+const copyToClipboard = async (text: string): Promise<boolean> => {
     try {
-        await navigator.clipboard.writeText(text)
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text)
+            return true
+        }
     } catch {
+        // Fall through to fallback method
+    }
+
+    try {
         const textarea = document.createElement('textarea')
         textarea.value = text
+        textarea.style.position = 'fixed'
+        textarea.style.left = '-9999px'
+        textarea.style.top = '-9999px'
+        textarea.setAttribute('readonly', '')
         document.body.appendChild(textarea)
         textarea.select()
-        document.execCommand('copy')
+        textarea.setSelectionRange(0, text.length)
+        const success = document.execCommand('copy')
         document.body.removeChild(textarea)
+        return success
+    } catch {
+        return false
     }
+}
+
+const safeGetErrorType = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.errorType) {
+        return 'ERROR'
+    }
+    return queryStatusInfo.errorType.replace(/_/g, ' ')
+}
+
+const safeGetErrorCodeName = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.errorCode?.name) {
+        return ''
+    }
+    return queryStatusInfo.errorCode.name
+}
+
+const safeGetErrorCodeCode = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.errorCode?.code) {
+        return 'N/A'
+    }
+    return queryStatusInfo.errorCode.code
+}
+
+const safeGetQueuedTime = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.queryStats?.queuedTime) {
+        return '0ms'
+    }
+    return queryStatusInfo.queryStats.queuedTime
+}
+
+const safeGetElapsedTime = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.queryStats?.elapsedTime) {
+        return '0ms'
+    }
+    return queryStatusInfo.queryStats.elapsedTime
+}
+
+const safeGetExecutionTime = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.queryStats?.executionTime) {
+        return '0ms'
+    }
+    return queryStatusInfo.queryStats.executionTime
+}
+
+const safeGetTotalCpuTime = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.queryStats?.totalCpuTime) {
+        return '0ms'
+    }
+    return queryStatusInfo.queryStats.totalCpuTime
+}
+
+const safeGetSessionUser = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.session?.user) {
+        return 'N/A'
+    }
+    return queryStatusInfo.session.user
+}
+
+const safeGetSessionSource = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.session?.source) {
+        return 'N/A'
+    }
+    return queryStatusInfo.session.source
+}
+
+const safeGetResourceGroupId = (queryStatusInfo: QueryStatusInfo | null | undefined): string => {
+    if (!queryStatusInfo?.resourceGroupId || !Array.isArray(queryStatusInfo.resourceGroupId)) {
+        return 'N/A'
+    }
+    return queryStatusInfo.resourceGroupId.join('.')
+}
+
+const safeIsFailedState = (queryStatusInfo: QueryStatusInfo | null | undefined): boolean => {
+    return queryStatusInfo?.state === 'FAILED'
+}
+
+const safeFormatStackTrace = (failureInfo: StackInfo | null | undefined): string => {
+    if (!failureInfo) {
+        return ''
+    }
+    try {
+        return formatStackTrace(failureInfo)
+    } catch {
+        return 'Failed to format stack trace'
+    }
+}
+
+const buildErrorSummaryText = (queryStatusInfo: QueryStatusInfo): string => {
+    const lines: string[] = []
+    lines.push(`Query ${queryStatusInfo.queryId} FAILED`)
+    lines.push(`Error Type: ${safeGetErrorType(queryStatusInfo)}`)
+    lines.push(`Error Code: ${safeGetErrorCodeName(queryStatusInfo) || 'N/A'} (${safeGetErrorCodeCode(queryStatusInfo)})`)
+    lines.push(`State: ${getHumanReadableState(queryStatusInfo)}`)
+    lines.push(`Elapsed Time: ${safeGetElapsedTime(queryStatusInfo)}`)
+    lines.push(`Queued Time: ${safeGetQueuedTime(queryStatusInfo)}`)
+    lines.push(`Execution Time: ${safeGetExecutionTime(queryStatusInfo)}`)
+    lines.push(`User: ${safeGetSessionUser(queryStatusInfo)}`)
+    lines.push(`Source: ${safeGetSessionSource(queryStatusInfo)}`)
+    lines.push(`Resource Group: ${safeGetResourceGroupId(queryStatusInfo)}`)
+
+    return lines.join('\n')
+}
+
+const buildFullErrorInfoText = (queryStatusInfo: QueryStatusInfo, stackTrace: string): string => {
+    const errorSummary = buildErrorSummaryText(queryStatusInfo)
+    if (stackTrace && stackTrace.trim().length > 0) {
+        return `${errorSummary}\n\n=== Stack Trace ===\n${stackTrace}`
+    }
+    return errorSummary
 }
 
 interface IQueryStatus {
@@ -386,20 +510,8 @@ export const QueryOverview = () => {
         const queryStatusInfo = queryStatus.info
 
         if (queryStatusInfo?.failureInfo) {
-            const stackTrace = formatStackTrace(queryStatusInfo.failureInfo)
-            const fullErrorInfo = `Query ${queryStatusInfo.queryId} FAILED
-Error Type: ${queryStatusInfo.errorType || 'N/A'}
-Error Code: ${queryStatusInfo.errorCode?.name || 'N/A'} (${queryStatusInfo.errorCode?.code || 'N/A'})
-State: ${getHumanReadableState(queryStatusInfo)}
-Elapsed Time: ${queryStatusInfo.queryStats.elapsedTime}
-Queued Time: ${queryStatusInfo.queryStats.queuedTime}
-Execution Time: ${queryStatusInfo.queryStats.executionTime}
-User: ${queryStatusInfo.session.user}
-Source: ${queryStatusInfo.session.source || 'N/A'}
-Resource Group: ${queryStatusInfo.resourceGroupId?.join('.') || 'N/A'}
-
-=== Stack Trace ===
-${stackTrace}`
+            const stackTrace = safeFormatStackTrace(queryStatusInfo.failureInfo)
+            const fullErrorInfo = buildFullErrorInfoText(queryStatusInfo, stackTrace)
 
             return (
                 <Grid size={{ xs: 12 }}>
@@ -407,11 +519,7 @@ ${stackTrace}`
                         <Box display="flex" alignItems="center" justifyContent="space-between">
                             <Typography variant="h6">Error information</Typography>
                             <Tooltip title="Copy full error information">
-                                <IconButton
-                                    size="small"
-                                    onClick={() => copyToClipboard(fullErrorInfo)}
-                                    color="error"
-                                >
+                                <IconButton size="small" onClick={() => copyToClipboard(fullErrorInfo)} color="error">
                                     <ContentCopyIcon fontSize="small" />
                                 </IconButton>
                             </Tooltip>
@@ -426,7 +534,7 @@ ${stackTrace}`
                                     <TableCell sx={{ fontWeight: 'bold' }}>Error type</TableCell>
                                     <TableCell>
                                         <Chip
-                                            label={queryStatusInfo.errorType?.replace(/_/g, ' ') || 'ERROR'}
+                                            label={safeGetErrorType(queryStatusInfo)}
                                             color="error"
                                             variant="outlined"
                                             size="small"
@@ -437,7 +545,7 @@ ${stackTrace}`
                                     <TableCell sx={{ fontWeight: 'bold' }}>Error code</TableCell>
                                     <TableCell>
                                         <Chip
-                                            label={`${queryStatusInfo.errorCode.name} (${queryStatusInfo.errorCode.code})`}
+                                            label={`${safeGetErrorCodeName(queryStatusInfo) || 'N/A'} (${safeGetErrorCodeCode(queryStatusInfo)})`}
                                             color="error"
                                             size="small"
                                         />
@@ -450,10 +558,7 @@ ${stackTrace}`
                                         <Box display="flex" alignItems="center" gap={1}>
                                             Stack trace
                                             <Tooltip title="Copy stack trace">
-                                                <IconButton
-                                                    size="small"
-                                                    onClick={() => copyToClipboard(stackTrace)}
-                                                >
+                                                <IconButton size="small" onClick={() => copyToClipboard(stackTrace)}>
                                                     <ContentCopyIcon fontSize="inherit" />
                                                 </IconButton>
                                             </Tooltip>
@@ -531,29 +636,17 @@ ${stackTrace}`
 
     const renderErrorSummaryCard = () => {
         const queryStatusInfo = queryStatus.info
-        if (!queryStatusInfo || queryStatusInfo.state !== 'FAILED') {
+        if (!queryStatusInfo || !safeIsFailedState(queryStatusInfo)) {
             return null
         }
 
-        const errorSummary = `Query ${queryStatusInfo.queryId} FAILED
-Error Type: ${queryStatusInfo.errorType || 'N/A'}
-Error Code: ${queryStatusInfo.errorCode?.name || 'N/A'} (${queryStatusInfo.errorCode?.code || 'N/A'})
-State: ${getHumanReadableState(queryStatusInfo)}
-Elapsed Time: ${queryStatusInfo.queryStats.elapsedTime}
-Queued Time: ${queryStatusInfo.queryStats.queuedTime}
-User: ${queryStatusInfo.session.user}
-Source: ${queryStatusInfo.session.source || 'N/A'}`
+        const errorSummary = buildErrorSummaryText(queryStatusInfo)
 
         return (
             <Grid size={{ xs: 12 }} sx={{ pt: 2 }}>
                 <Card variant="outlined" sx={{ borderColor: 'error.main', borderWidth: 2 }}>
                     <CardContent>
-                        <Box
-                            display="flex"
-                            alignItems="center"
-                            justifyContent="space-between"
-                            mb={1}
-                        >
+                        <Box display="flex" alignItems="center" justifyContent="space-between" mb={1}>
                             <Stack direction="row" alignItems="center" spacing={1}>
                                 <ErrorIcon color="error" fontSize="large" />
                                 <Typography variant="h6" color="error">
@@ -561,26 +654,15 @@ Source: ${queryStatusInfo.session.source || 'N/A'}`
                                 </Typography>
                             </Stack>
                             <Tooltip title="Copy error summary">
-                                <IconButton
-                                    size="small"
-                                    onClick={() => copyToClipboard(errorSummary)}
-                                    color="error"
-                                >
+                                <IconButton size="small" onClick={() => copyToClipboard(errorSummary)} color="error">
                                     <ContentCopyIcon />
                                 </IconButton>
                             </Tooltip>
                         </Box>
                         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                            <Chip
-                                label={queryStatusInfo.errorType?.replace(/_/g, ' ') || 'ERROR'}
-                                color="error"
-                                variant="outlined"
-                            />
-                            {queryStatusInfo.errorCode?.name && (
-                                <Chip
-                                    label={queryStatusInfo.errorCode.name}
-                                    color="error"
-                                />
+                            <Chip label={safeGetErrorType(queryStatusInfo)} color="error" variant="outlined" />
+                            {safeGetErrorCodeName(queryStatusInfo) && (
+                                <Chip label={safeGetErrorCodeName(queryStatusInfo)} color="error" />
                             )}
                         </Stack>
                     </CardContent>
@@ -598,20 +680,6 @@ Source: ${queryStatusInfo.session.source || 'N/A'}`
         const stats = queryStatusInfo.queryStats
         const stages = queryStatus.lastQueryStages?.stages || []
 
-        let totalInputRows = 0
-        let totalInputBytes = 0
-        let totalOutputRows = 0
-        let totalOutputBytes = 0
-
-        stages.forEach((stage) => {
-            if (stage.stageStats) {
-                totalInputRows += stage.stageStats.processedInputPositions || 0
-                totalInputBytes += parseDataSize(stage.stageStats.processedInputDataSize) || 0
-                totalOutputRows += stage.stageStats.outputPositions || 0
-                totalOutputBytes += parseDataSize(stage.stageStats.outputDataSize) || 0
-            }
-        })
-
         return (
             <Grid size={{ xs: 12 }} sx={{ pt: 2 }}>
                 <Card variant="outlined">
@@ -627,7 +695,7 @@ Source: ${queryStatusInfo.session.source || 'N/A'}`
                                             Total Time
                                         </Typography>
                                         <Typography variant="h6" fontWeight="bold">
-                                            {stats.elapsedTime}
+                                            {safeGetElapsedTime(queryStatusInfo)}
                                         </Typography>
                                     </Box>
                                 </Tooltip>
@@ -639,7 +707,7 @@ Source: ${queryStatusInfo.session.source || 'N/A'}`
                                             Queued Time
                                         </Typography>
                                         <Typography variant="h6" fontWeight="bold" color="warning.main">
-                                            {stats.queuedTime || '0ms'}
+                                            {safeGetQueuedTime(queryStatusInfo)}
                                         </Typography>
                                     </Box>
                                 </Tooltip>
@@ -651,7 +719,7 @@ Source: ${queryStatusInfo.session.source || 'N/A'}`
                                             Execution Time
                                         </Typography>
                                         <Typography variant="h6" fontWeight="bold">
-                                            {stats.executionTime}
+                                            {safeGetExecutionTime(queryStatusInfo)}
                                         </Typography>
                                     </Box>
                                 </Tooltip>
@@ -663,7 +731,7 @@ Source: ${queryStatusInfo.session.source || 'N/A'}`
                                             CPU Time
                                         </Typography>
                                         <Typography variant="h6" fontWeight="bold">
-                                            {stats.totalCpuTime}
+                                            {safeGetTotalCpuTime(queryStatusInfo)}
                                         </Typography>
                                     </Box>
                                 </Tooltip>
@@ -755,11 +823,7 @@ Source: ${queryStatusInfo.session.source || 'N/A'}`
                                                     <Typography variant="caption" color="textSecondary">
                                                         Spilled Data
                                                     </Typography>
-                                                    <Typography
-                                                        variant="h6"
-                                                        fontWeight="bold"
-                                                        color="warning.main"
-                                                    >
+                                                    <Typography variant="h6" fontWeight="bold" color="warning.main">
                                                         {parseAndFormatDataSize(stats.spilledDataSize)}
                                                     </Typography>
                                                 </Box>
